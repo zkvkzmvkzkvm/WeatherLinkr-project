@@ -1,0 +1,77 @@
+#include <GUVA-S12SD.h> // 자외선 센서 라이브러리
+#include <DHT.h> // DHT 온습도 센서 라이브러리
+// -----------------------------
+// 핀 / 센서 설정
+// ----------------------------- #define DHTPIN A2 // DHT11 데이터 핀을 A2에 연결
+#define DHTTYPE DHT11 // DHT11 사용
+DHT dht(DHTPIN, DHTTYPE); // DHT 객체 생성
+const int RAINDROP_PIN = A0; // 빗방울 센서 아날로그 핀
+const int DUST_PIN = A3; // 미세먼지 센서 아날로그 핀
+GUVAS12SD uv(A1); // 자외선 센서 S핀을 A1에 연결
+// 미세먼지 센서 샘플링 관련
+const int sampling = 280; // 센서 LED on 후 샘플링까지 대기 시간 (μs)
+const int waiting = 40; // 샘플링 후 LED off까지 대기 시간 (μs)
+void setup() {
+ Serial.begin(9600); // 라즈베리파이와 통신 + 시리얼 모니터용
+ pinMode(RAINDROP_PIN, INPUT);
+ dht.begin(); // DHT 센서 시작
+}
+void loop() {
+ // -----------------------------
+ // 1. 온/습도 읽기
+ // -----------------------------
+ float h = dht.readHumidity(); // 습도 (%)
+ float t = dht.readTemperature(); // 온도 (°C)
+ // DHT 읽기 실패한 경우 NaN 나옴 → 그냥 이번 루프 건너뛰기
+ if (isnan(h) || isnan(t)) {
+ // 필요하면 디버그 출력
+ // Serial.println("DHT read failed");
+ delay(1000);
+ return;
+ }
+ // -----------------------------
+ // 2. 자외선 값 읽기 (mV → UV index)
+ // -----------------------------
+ float mV = uv.read(); // 센서에서 mV 단위 전압 읽기
+ float uv_index = uv.index(mV); // 라이브러리 함수로 UV index 변환
+ // -----------------------------
+ // 3. 미세먼지 값 읽기
+ // -----------------------------
+ delayMicroseconds(sampling);
+ int dust_raw = analogRead(DUST_PIN); // 아날로그 값 (0~1023)
+ delayMicroseconds(waiting);
+ // 데이터시트 기반 예시 공식 (네 코드 유지)
+ float dustDensityug = (0.17 * (dust_raw * (5.0 / 1024.0)) - 0.1) * 1000.0;
+ if (dustDensityug < 0) dustDensityug = 0; // 음수가 나오면 0으로 보정
+ // -----------------------------
+ // 3. 빗방울 센서 읽기
+ // -----------------------------
+ int rain_raw = analogRead(RAINDROP_PIN); // 0~1023
+ // 센서 모듈에 따라 값이 반대로 나올 수 있는데,
+ // 예시로 "값이 작을수록 물 많음"인 타입 기준으로 임계값 500 사용
+ // rain_state: 0 = 비 안옴, 1 = 비 옴
+ int rain_state = (rain_raw < 500) ? 1 : 0;
+ // -----------------------------
+ // 4. 라즈베리파이로 보내는 데이터 포맷
+ // dust(ug/m3),uv_index,rain_state,humidity(%),temp(C)
+ // -----------------------------
+ Serial.print(dustDensityug);
+ Serial.print(",");
+ Serial.print(uv_index);
+ Serial.print(",");
+ Serial.print(rain_state);
+ Serial.print(",");
+ Serial.print(h);
+ Serial.print(",");
+ Serial.println(t); // 마지막은 println으로 줄바꿈
+ // -----------------------------
+ // 5. 디버그용(원하면 주석 제거)
+ // -----------------------------
+ /*
+ Serial.print("DEBUG dust_raw=");
+ Serial.print(dust_raw);
+ Serial.print(" rain_raw=");
+ Serial.println(rain_raw);
+ */
+ delay(1000); // 1초에 한 번씩 전송
+}
