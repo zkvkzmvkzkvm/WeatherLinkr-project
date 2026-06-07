@@ -1,0 +1,174 @@
+import time
+from threading import Lock
+import serial
+from flask import Flask, render_template_string
+from RPLCD.i2c import CharLCD
+# ============================== 
+# 1. 시리얼(아두이노) 설정
+# ============================== 
+# 아두이노가 /dev/ttyACM0 또는 /dev/ttyUSB0 로 잡히는지 확인:
+# ls /dev/ttyACM* /dev/ttyUSB*
+SERIAL_PORT = "/dev/ttyACM0" # 필요하면 /dev/ttyUSB0 로 바꿔줘
+BAUD_RATE = 9600
+ser = serial.Serial(SERIAL_PORT, BAUD_RATE, timeout=2)
+# 마지막으로 읽은 값 저장 (에러나면 이전 값 쓰려고)
+last_data = None
+# ============================== 
+# 2. Flask 템플릿
+# ============================== 
+app = Flask(__name__)
+HTML_TEMPLATE = """ <!DOCTYPE html>
+<html lang="en">
+<head>
+ <meta charset="UTF-8">
+ <title>IoT Sensor Dashboard (Arduino)</title>
+ <style>
+ body { font-family: Arial, sans-serif; margin: 40px; }
+ h1 { text-align: center; }
+ table { border-collapse: collapse; margin: 0 auto; min-width: 450px; }
+ th, td { border: 1px solid #777; padding: 8px 16px; text-align: center; }
+ th { background: #f0f0f0; }
+ .status-good { color: green; font-weight: bold; }
+ .status-bad { color: red; font-weight: bold; }
+ </style>
+</head>
+<body>
+ <h1>IoT Sensor Dashboard (Arduino → Raspberry Pi)</h1>
+ <table>
+ <tr>
+ <th>Sensor</th>
+ <th>Value</th>
+ <th>Comment</th>
+ </tr>
+ <tr>
+ <td>Temperature</td>
+ <td>{{ temp }} °C</td>
+ <td>{{ temp_comment }}</td>
+ </tr>
+ <tr>
+ <td>Humidity</td>
+ <td>{{ humid }} %</td>
+ <td>{{ humid_comment }}</td>
+ </tr>
+ <tr>
+ <td>Dust</td>
+ <td>{{ dust }} ㎍/m³</td>
+ <td>{{ dust_comment }}</td>
+ </tr>
+ <tr>
+ <td>UV Index</td>
+ <td>{{ uv }}</td>
+ <td>{{ uv_comment }}</td>
+ </tr>
+ <tr>
+ <td>Rain</td>
+ <td>{{ rain }}</td>
+ <td>{{ rain_comment }}</td>
+ </tr>
+ </table>
+</body>
+</html>
+""" # ============================== 
+# 3. 아두이노 데이터 읽기 함수
+# ============================== 
+def read_from_arduino():
+ """
+ 아두이노에서 한 줄 읽어서 파싱.
+ 포맷: dust,uv_index,rain_state,humidity,temp
+ 예: 35.2,3.1,0,45.0,24.3
+ """
+ global last_data
+ try:
+ line = ser.readline().decode("utf-8").strip()
+ if not line:
+ # 타임아웃이나 빈 줄일 때
+ raise ValueError("Empty line")
+ parts = line.split(",")
+ if len(parts) != 5:
+ raise ValueError(f"Unexpected format: {line}")
+ dust = float(parts[0])
+ uv = float(parts[1])
+ rain_state = int(parts[2]) # 0 or 1
+ humid = float(parts[3])
+ temp = float(parts[4])
+ # 코멘트들 생성
+ if 20 <= temp <= 26:
+ temp_comment = "Comfortable"
+ else:
+ temp_comment = "Too hot/cold"
+ if 40 <= humid <= 60:
+ humid_comment = "OK"
+ else:
+ humid_comment = "Dry/Wet"
+ if dust <= 30:
+ dust_comment = "좋음 (Good)"
+ elif dust <= 80:
+ dust_comment = "보통 (Moderate)"
+ else:
+ dust_comment = "나쁨 (Bad)"
+ if uv <= 2:
+ uv_comment = "Low"
+ elif uv <= 5:
+ uv_comment = "Moderate"
+ elif uv <= 7:
+ uv_comment = "High"
+ else:
+ uv_comment = "Very High"
+ if rain_state == 1:
+ rain = "Rain"
+ rain_comment = "우산 지참"
+ else:
+ rain = "No rain"
+ rain_comment = "우산 필요 없음"
+ data = {
+ "temp": round(temp, 1),
+ "humid": round(humid, 1),
+ "dust": round(dust, 1),
+ "uv": round(uv, 1),
+ "rain": rain,
+ "temp_comment": temp_comment,
+ "humid_comment": humid_comment,
+ "dust_comment": dust_comment,
+ "uv_comment": uv_comment,
+ "rain_comment": rain_comment,
+ }
+ last_data = data
+ return data
+ except Exception as e:
+ # 파싱 에러나 타임아웃 시 마지막 정상값이라도 반환
+ print("Error reading from Arduino:", e)
+ if last_data is not None:
+ return last_data
+ # 마지막 값도 없으면 기본값
+ return {
+ "temp": 0.0,
+ "humid": 0.0,
+ "dust": 0.0,
+ "uv": 0.0,
+ "rain": "Unknown",
+ "temp_comment": "N/A",
+ "humid_comment": "N/A",
+ "dust_comment": "N/A",
+ "uv_comment": "N/A",
+ "rain_comment": "N/A",
+ }
+# ============================== 
+# 4. Flask 라우트
+# ==============================
+@app.route("/")
+def index():
+ data = read_from_arduino()
+ update_lcd(data)
+ return render_template_string(HTML_TEMPLATE, **data)
+# ============================== 
+# 5. 메인
+# ==============================
+if __name__ == "__main__":
+ with lcd_lock:
+ lcd.clear()
+ lcd.write_string("Waiting for")
+ lcd.crlf()
+ lcd.write_string("Arduino...")
+ # 아두이노 리셋 시간 조금 기다리기
+ time.sleep(3)
+ app.run(host="0.0.0.0", port=8000, debug=False)
